@@ -1,0 +1,81 @@
+import pdfplumber
+import io
+import requests
+from docx import Document
+from docx.shared import Pt
+from docx.oxml.ns import qn
+from google.colab import files
+
+def obtener_link_descarga(url):
+    """Convierte el link de vista de Drive a un link de descarga directa"""
+    if 'drive.google.com' in url:
+        file_id = url.split('/')[-2] if '/d/' in url else url.split('id=')[-1]
+        return f'https://drive.google.com/uc?export=download&id={file_id}'
+    return url
+
+def aplicar_estilo_times(celda):
+    for parrafo in celda.paragraphs:
+        for run in parrafo.runs:
+            run.font.name = 'Times New Roman'
+            run.font.size = Pt(11)
+            rPr = run._r.get_or_add_rPr()
+            rFonts = rPr.get_or_add_rFonts()
+            rFonts.set(qn('w:ascii'), 'Times New Roman')
+            rFonts.set(qn('w:hAnsi'), 'Times New Roman')
+
+def procesar_pdf_de_drive(url):
+    link_directo = obtener_link_descarga(url)
+    response = requests.get(link_directo)
+    
+    if response.status_code != 200:
+        print("Error: No se pudo acceder al archivo. Asegúrate de que sea público.")
+        return None
+
+    doc = Document()
+    doc.add_heading('Reporte de Salas de Biblioteca UDC', 0)
+    palabras_clave = ["Conteo de Salas Prestadas", "Conteo por Dependencias"]
+    
+    # Procesar
+    tablas_raw = []
+    with pdfplumber.open(io.BytesIO(response.content)) as pdf:
+        for pagina in pdf.pages:
+            tablas_raw.extend(pagina.extract_tables())
+    
+    # Lógica de Fusión
+    tablas_finales = []
+    for tabla in tablas_raw:
+        if not tabla: continue
+        primera_celda = str(tabla[0][0]) if tabla[0][0] else ""
+        es_titulo_clave = any(palabra.lower() in primera_celda.lower() for palabra in palabras_clave)
+        
+        if es_titulo_clave or not tablas_finales:
+            tablas_finales.append(tabla)
+        else:
+            if len(tabla[0]) == len(tablas_finales[-1][0]):
+                tablas_finales[-1].extend(tabla)
+            else:
+                tablas_finales.append(tabla)
+
+    # Crear Word
+    for tabla in tablas_finales:
+        t = doc.add_table(rows=len(tabla), cols=len(tabla[0]))
+        t.style = 'Table Grid'
+        for idx_f, fila in enumerate(tabla):
+            for idx_c, valor in enumerate(fila):
+                celda = t.rows[idx_f].cells[idx_c]
+                celda.text = str(valor) if valor else ""
+                if any(p.lower() in celda.text.lower() for p in palabras_clave):
+                    for p_run in celda.paragraphs:
+                        for run in p_run.runs: run.bold = True
+                aplicar_estilo_times(celda)
+        doc.add_paragraph()
+    
+    doc.save("resultado_drive.docx")
+    return "resultado_drive.docx"
+
+# --- Ejecución ---
+url_pdf = "https://drive.google.com/file/d/1SxMsxczzxGxp4uGhIHr7gXA6euN8HNCd/view?usp=sharing"
+archivo_final = procesar_pdf_de_drive(url_pdf)
+
+if archivo_final:
+    files.download(archivo_final)
